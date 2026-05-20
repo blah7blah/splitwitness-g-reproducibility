@@ -1,0 +1,11 @@
+Dataset,Feature set,Rows,CV R2
+ogbl-collab,controls_only,25000,0.5506597333556331
+ogbl-collab,controls_plus_leak,25000,0.550659735720385
+tgbl-review-v2,controls_only,16707,0.38453528488577393
+tgbl-review-v2,controls_plus_leak,16707,0.38453531586586875
+tgbl-wiki-v2,controls_only,15000,0.5141704049766236
+tgbl-wiki-v2,controls_plus_leak,15000,0.5141704028455389
+tkgl-polecat,controls_only,37500,0.5783702154780762
+tkgl-polecat,controls_plus_leak,37500,0.5783702083489684
+tkgl-smallpedia,controls_only,37500,0.3467615323361748
+tkgl-smallpedia,controls_plus_leak,37500,0.3467613484000154

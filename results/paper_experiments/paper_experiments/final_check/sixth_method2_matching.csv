@@ -1,0 +1,7 @@
+Dataset,Eval set,Match family,Positive edges,Matched negatives,Coverage %,Mean match distance,Median match distance,P90 match distance
+tgbl-uci,official,official,8976,8976,100.0,,,
+tgbl-uci,random,random,8976,8976,100.0,,,
+tgbl-uci,degree_balanced,degree_only,8976,8976,100.0,0.0299591999500989,0.0,0.0757166892290115
+tgbl-uci,recurrence_only,recurrence_only,8976,8976,100.0,0.4633703827857971,0.0,4.56344747543335
+tgbl-uci,popularity_only,popularity_only,8976,8976,100.0,0.0299591999500989,0.0,0.0757166892290115
+tgbl-uci,witness_balanced,joint_witness,8976,8976,100.0,0.4858769178390503,0.0,4.56344747543335

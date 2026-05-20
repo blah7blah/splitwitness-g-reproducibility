@@ -1,0 +1,6 @@
+Dataset,Test edges,Duplicate %,Inverse %,Composition %,Recurrence %,Popularity %,Certified leakage %,Mean leak
+tkgl-polecat,532636,26.4785,0.0,0.0,14.117,31.6086,72.2041,0.5183
+tgbl-wiki-v2,23621,60.624,0.0,0.0,0.0,11.494,62.8593,0.6152
+ogbl-collab,46329,36.6185,0.0,34.0154,0.0,29.992,59.1875,0.4834
+tgbl-review-v2,728919,0.048,0.03,0.0,0.0,37.4128,37.4308,0.1501
+tkgl-smallpedia,163172,12.6639,12.9691,0.3812,0.3052,14.9376,23.6468,0.1722

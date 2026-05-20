@@ -1,0 +1,2 @@
+Dataset,Status,Test edges,Certified leakage %,Mean leak score,Duplicate %,Inverse %,Composition %,Recurrence %,Popularity %,Repair matched,Repair unmatched
+tgbl-uci,ok,8976,17.90329768270945,0.1361853832442068,10.762032085561497,0.0,0.0,0.0,9.581105169340463,814,152

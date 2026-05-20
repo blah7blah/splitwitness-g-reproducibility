@@ -1,0 +1,6 @@
+Dataset,Negative source,Queries audited,Negatives audited,Train pair collision %,Valid pair collision %,Test pair collision %,Inverse train collision %,Duplicate negatives %,TKG conflict-set semantics
+ogbl-collab,official_ogb_global,1,100000,,,,0.004,0.0,
+tgbl-wiki-v2,official_tgb,23621,23597377,0.6987217265715592,0.2507482081588983,0.2712165847924538,0.0,0.0,no
+tgbl-review-v2,official_tgb,720634,72063400,7.876568410594005,0.0039090578573866,0.0029626689831453,0.0122753020257162,0.0,no
+tkgl-smallpedia,official_tgb_time_filtered_sampled,103430,10343000,0.0081697766605433,0.0064971478294498,0.0076186793000096,0.0081697766605433,0.1058396983467079,yes
+tkgl-polecat,official_tgb_time_filtered_sampled,447006,44700600,0.2077645490217133,0.0825089596112803,0.0941598099354371,0.2077645490217133,0.0330845670975333,yes

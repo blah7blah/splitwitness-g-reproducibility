@@ -1,0 +1,9 @@
+{
+  "candidate_width": 128,
+  "datasets": [
+    "tgbl-uci"
+  ],
+  "full_test_positives": true,
+  "note": "One-to-one witness-balanced matching uses every canonical test positive edge.",
+  "seed": 20260518
+}

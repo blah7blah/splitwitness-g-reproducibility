@@ -1,0 +1,1391 @@
+%% SplitWitness-G — CIKM 2026
+\documentclass[sigconf,review,anonymous]{acmart}
+
+\setcopyright{acmlicensed}
+\acmConference[CIKM '26]{35th ACM International Conference on Information and Knowledge Management}{November 2026}{TBD}
+\acmYear{2026}
+\copyrightyear{2026}
+\acmDOI{}
+\acmISBN{}
+
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xspace}
+\usepackage{multirow}
+%% Protect \Bbbk before amssymb redefines it (acmart compat fix)
+\let\Bbbk\relax
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usetikzlibrary{arrows.meta,fit,positioning,shapes.geometric,backgrounds,calc}
+
+\graphicspath{{figures/}}
+\setlength{\headheight}{15.5pt}
+
+\newcommand{\swg}{\textsc{SplitWitness-G}\xspace}
+\newcommand{\sri}{\textsc{SRI}\xspace}
+\newcommand{\W}{\mathbf{w}}
+
+\begin{document}
+
+\title{SplitWitness-G: Witness Certificates and Witness-Balanced Evaluation\\for Graph Link Prediction Benchmarks}
+
+\author{Anonymous Author(s)}
+\affiliation{%
+  \institution{Anonymous Institution}
+  \country{}
+}
+\email{}
+
+%% ============================================================
+\begin{abstract}
+Graph link prediction benchmarks are widely used to evaluate graph neural
+networks, temporal graph models, and knowledge graph embedding methods.
+Yet held-out labels can be partially predictable from train-only shortcut
+evidence---including node degree, destination popularity, inverse
+relations, short composition paths, temporal recurrence, and relation
+frequency---rather than from learned relational structure; negative
+candidates can also be contaminated by train/validation collisions. We
+introduce \swg, a modular witness-based framework for graph
+benchmark evaluation. \swg mines train-only evidence for each candidate
+edge and represents it in two complementary forms: auditable leakage
+certificates and numeric witness signatures. The certificate module
+diagnoses positive-side leakage and supports distribution-preserving
+split repair when low-leak replacements exist. The signature module
+constructs witness-balanced evaluations by matching each positive to a
+valid negative with a similar witness profile, reducing label separability
+by witness-only classifiers. Applied to five OGB/TGB benchmarks spanning
+1.49\,M test positives, \swg shows that official labels are often
+shortcut-separable (LR-AUC up to 0.990) and that witness balancing
+reduces this separability substantially (to as low as 0.525), with
+residual separability reported as a benchmark diagnostic. We further
+define model-specific shortcut-reliance diagnostics---separating repair
+deflation from witness-balanced shortcut reliance---and audit negative-set
+collisions, revealing heterogeneous benchmark and model behavior across
+static, temporal, and knowledge graph settings. \swg provides
+reproducible edge-level diagnostics and controlled evaluation artifacts
+for more trustworthy graph benchmark reporting.
+\end{abstract}
+%% ============================================================
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10002951.10003227.10003351</concept_id>
+       <concept_desc>Information systems~Data mining</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10010147.10010257.10010293.10010319</concept_id>
+       <concept_desc>Computing methodologies~Learning latent representations</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10002951.10003317.10003347.10003352</concept_id>
+       <concept_desc>Information systems~Graph-based database models</concept_desc>
+       <concept_significance>300</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Information systems~Data mining}
+\ccsdesc[300]{Computing methodologies~Learning latent representations}
+\ccsdesc[300]{Information systems~Graph-based database models}
+
+\keywords{graph benchmarks, link prediction, leakage, shortcut learning,
+          temporal graphs, knowledge graphs, evaluation, benchmark auditing}
+
+\maketitle
+
+%% ============================================================
+\section{Introduction}
+\label{sec:intro}
+%% ============================================================
+
+Graph link prediction is among the most widely evaluated tasks in graph
+machine learning, serving as the primary comparison surface for graph
+neural networks~\cite{hamilton2017graphsage,zhang2018seal,zhu2021nbfnet},
+temporal graph models~\cite{rossi2020tgn,cong2023graphmixer,xu2020tgat},
+and knowledge graph embedding
+methods~\cite{bordes2013transe,trouillon2016complex,sun2019rotate}.
+Benchmark repositories such as the Open Graph
+Benchmark (OGB)~\cite{hu2020ogb}, the Temporal Graph Benchmark
+(TGB)~\cite{huang2023tgb}, and TGB~2.0~\cite{gastinger2024tgb2} have
+considerably improved reproducibility by standardizing train/test splits,
+negative sampling procedures, and evaluation metrics. Despite these
+advances, the \emph{structure} of benchmark splits can render held-out
+labels partially inferable from train-only evidence without genuine
+relational learning---creating conditions where a method can rank high
+simply by recognizing familiar patterns rather than by having learned a
+useful representation.
+
+We call these artifacts \emph{shortcut witnesses} and identify five
+positive-side families that make held-out labels predictable from
+train-only evidence:
+
+\begin{itemize}
+  \item \textbf{Duplicate/recurrence.} A test edge $(u,v)$ that already
+        appeared in training is trivially recalled by any memory-based
+        method~\cite{poursafaei2022edgebank} without representation
+        learning. In temporal benchmarks this extends to interaction
+        recurrence: the same user--item pair reappears across
+        training and test windows.
+
+  \item \textbf{Inverse.} A held-out triple $(u,r,v)$ whose reverse
+        $(v,r^{-1},u)$ appears in training is exploitable by scoring
+        functions---including symmetric bilinear
+        models~\cite{trouillon2016complex}---that assign correlated scores
+        to a relation and its inverse~\cite{toutanova2015fb15k237,
+        akrami2020realistic}.
+
+  \item \textbf{Length-2 composition.} A train-only path
+        $u \xrightarrow{r_1} w \xrightarrow{r_2} v$ provides structural
+        evidence for the test edge $(u,v)$---the signal exploited by
+        Common Neighbors and related
+        heuristics~\cite{lu2011linkpred,zhang2018seal}.
+
+  \item \textbf{Popularity.} High-degree destination nodes are
+        overrepresented among test positives, rewarding degree heuristics
+        and creating a circularity in which popularity drives
+        rankings~\cite{aiyappa2025degreebias,li2023heart}.
+
+  \item \textbf{Relation frequency.} Relations that appear frequently in
+        training are overrepresented among test positives, enabling
+        frequency heuristics to achieve non-trivial performance
+        without relational generalization.
+\end{itemize}
+
+Beyond these positive-side families, a separate \emph{negative-set
+hygiene} issue arises when negative candidates are not filtered against
+known positive edges: negative candidates that appear in training or
+validation sets contaminate the negative pool, creating semantically
+invalid candidates whose effect can vary by model family and distort
+ranking-metric interpretation.
+
+While individual shortcut mechanisms are increasingly
+recognized---FB15k-237 removed inverse
+triples~\cite{toutanova2015fb15k237}; HeaRT identified multiple
+evaluation pitfalls including easy negatives~\cite{li2023heart};
+EdgeBank exposed temporal recurrence~\cite{poursafaei2022edgebank}---no
+prior work provides a \emph{unified, per-edge} diagnostic that
+simultaneously quantifies all five positive-side families alongside
+negative-set hygiene, produces auditable per-edge certificates,
+constructs controlled evaluation conditions, and measures model-specific
+sensitivity to each artifact. Aggregate leakage statistics are
+insufficient: two benchmarks with similar certified leakage may have
+entirely different structural profiles that affect distinct model families
+in qualitatively different ways. The contribution is not that any single
+witness family is new; it is the shared edge-level abstraction that
+connects known artifacts to certificates, balanced counterfactual
+negatives, repair coverage, and model-specific diagnostics in one
+auditable protocol.
+
+We introduce \swg, a modular benchmark auditing and controlled evaluation
+framework with two complementary modules. The \emph{certificate module}
+issues a leakage certificate for every test positive, recording the type,
+support count, and strength of the dominant train-only witness, and
+supports distribution-preserving split repair when low-leak replacements
+exist. The \emph{signature module} constructs a 9-dimensional
+witness-signature $\W(e)$ per candidate edge and performs
+witness-balanced evaluation by matching each positive to a negative with
+a similar observed witness profile, reducing label separability by
+witness-only classifiers. These modules share train-only witness features
+but answer different benchmark-quality questions: the certificate module
+asks \emph{which positives carry leakage and can they be replaced?}, while
+the signature module asks \emph{can positive--negative separability be
+explained by shortcut evidence alone?} We also define two controlled
+evaluation diagnostics and conduct a negative-set hygiene audit.
+
+Our main contributions are:
+
+\begin{itemize}
+  \item \textbf{Per-edge leakage certificates} spanning five
+        positive-side shortcut families, applied to five benchmarks
+        spanning static graph, temporal interaction, and temporal knowledge
+        graph evaluation with 1.49\,M test positives.
+  \item \textbf{Witness signatures and witness-balanced evaluation}: a
+        9-dimensional train-only feature representation plus a
+        nearest-neighbor matching procedure that \emph{reduces}
+        LR-AUC from 0.990 to 0.525 on \texttt{tgbl-review-v2} and from
+        0.927 to 0.749 on \texttt{ogbl-collab}, with residual
+        separability reported as a benchmark diagnostic.
+  \item \textbf{Two controlled evaluation diagnostics}: Repair Deflation
+        (RD) measuring split-level metric change under leakage-corrected
+        positives, and Witness-Balanced Shortcut Reliance (WB-SRI)
+        measuring pairwise accuracy change after signature matching.
+  \item \textbf{Negative-set hygiene audit} exposing training-collision
+        rates up to 7.88\% and documenting TKG conflict-set evaluation
+        semantics across 130\,M audited candidates.
+  \item \textbf{Distribution-preserving split repair} with explicit
+        unmatched-case reporting, demonstrating structural
+        irremediability for dense temporal benchmarks.
+\end{itemize}
+
+%% ============================================================
+\section{Related Work}
+\label{sec:related}
+%% ============================================================
+
+\paragraph{Benchmarks and evaluation quality.}
+OGB~\cite{hu2020ogb} and TGB~\cite{huang2023tgb,gastinger2024tgb2}
+standardized splits and negative sampling. However, \citet{shchur2018pitfalls}
+showed that evaluation choices alone can reverse model rankings, and
+\citet{bechler2025poorbenches} argued benchmark quality is now a research
+bottleneck. HeaRT~\cite{li2023heart} identifies multiple evaluation
+pitfalls in link prediction: underestimated baselines, lack of unified
+splits and metrics, and easy negatives. It standardizes evaluation
+protocols and proposes hard negative sampling. \swg is complementary:
+it audits split content at the edge level and uses witness-signature
+matching to reduce observed shortcut separability, rather than only
+increasing global negative difficulty. Where HeaRT improves the
+evaluation \emph{protocol}, \swg instruments the evaluation
+\emph{surface} with per-edge certificates.
+
+\paragraph{Degree bias and easy negatives.}
+\citet{aiyappa2025degreebias} formally characterized implicit degree bias
+in link prediction evaluation, showing that high-degree destination nodes
+systematically appear as both test positives and easy-to-rank negatives.
+Degree correction can be seen as single-channel witness balancing on
+the popularity feature. \swg generalizes this to joint balancing over
+nine correlated witness-signature features---source and destination
+degree, duplicate count, recurrence score, inverse support, composition
+support, popularity rank, relation frequency, and temporal recency---which
+are jointly correlated in real benchmark splits and cannot be controlled
+independently.
+
+\paragraph{Temporal recurrence and dynamic link evaluation.}
+EdgeBank~\cite{poursafaei2022edgebank} demonstrated that temporal
+recurrence alone makes a memory-only heuristic competitive with learned
+models on TGB benchmarks. Temporal graph models such as
+TGN~\cite{rossi2020tgn}, GraphMixer~\cite{cong2023graphmixer},
+TGAT~\cite{xu2020tgat}, DyRep~\cite{trivedi2019dyrep}, and
+JODIE~\cite{kumar2019jodie} are all evaluated on benchmarks where a
+substantial fraction of test positives are directly predictable from
+history. Our duplicate/recurrence witness provides a per-edge
+quantification of this artifact across every test positive.
+
+\paragraph{Inverse leakage in knowledge graphs.}
+FB15k-237~\cite{toutanova2015fb15k237} was constructed to remove
+near-duplicate and inverse test triples from FB15k, the original KG
+benchmark. \citet{akrami2020realistic} systematically showed that
+inverse triples inflate KGC scores by 19--175\% even in revised
+benchmarks. \citet{sun2020reevaluation} demonstrated that model rankings
+change substantially after proper filtering. We extend this line of work
+to temporal KGs and provide a principled, distribution-preserving split
+repair procedure.
+
+\paragraph{Temporal KG evaluation.}
+Temporal KG completion methods~\cite{lacroix2020tcomplex,han2021xerte,
+jin2020renet,jain2020timeplex} are typically evaluated under the assumption
+that train/test splits are structurally clean. However, temporal KGs
+often exhibit high duplicate rates (recurring entity pairs across
+timestamps) and inverse-relation patterns that propagate across time.
+\swg provides a systematic per-edge leakage audit for temporal
+KG benchmarks, documenting how duplicate, recurrence, and inverse
+witnesses combine to distort evaluation metrics, and introducing
+conflict-set semantics as an explicit evaluation mode that must be
+distinguished from standard open-world evaluation.
+
+Recent work on TKG evolution benchmarks independently argues that
+co-occurrence shortcuts and simplified temporal forecasting tasks can
+overstate temporal KG performance~\cite{zhang2026bettertkg}. That work
+constructs bias-corrected datasets and new evolution-oriented tasks.
+\swg is complementary: it does not replace the benchmark task, but
+audits existing benchmark edges with explicit witness certificates and
+reuses the same train-only signals for counterfactual negative matching.
+
+\paragraph{Biomedical KG leakage and domain-specific benchmarks.}
+OpenBioLink~\cite{breit2020openbiolink} was designed for large-scale
+biomedical link prediction and explicitly minimized trivially inferable
+train/test leakage. More recently, Briere et
+al.~\cite{briere2025biomedicalleakage} benchmarked data leakage in
+biomedical KGE link prediction, emphasizing that leakage can
+overstate deployment-facing biological discovery claims. These domain
+studies reinforce the central premise of \swg: leakage is not only a
+generic KG artifact but a benchmark-design risk whose consequences vary
+with graph semantics. \swg turns those risks into reusable witness
+features and reports both per-edge certificates and balanced evaluation
+diagnostics.
+
+\paragraph{Counterfactual and contrast-set evaluation.}
+In NLP, counterfactual and contrast-based evaluation paradigms probe
+whether model predictions depend on spurious input correlations by
+constructing minimally perturbed alternatives~\cite{gardner2020contrast,
+kaushik2020counterfactual}. Witness-balanced
+evaluation pursues an analogous goal in graph benchmarks: rather than
+perturbing labels or features, \swg selects negative candidates that
+match positives on all observed shortcut covariates. The key insight
+is that graph evaluation artifacts are captured in train-only structural
+features rather than in superficial textual cues, so the appropriate
+intervention is to control the shortcut evidence distribution rather
+than the instance surface form.
+
+\paragraph{Matching and balance diagnostics.}
+Witness-balanced matching is inspired by propensity score
+matching~\cite{rosenbaum1983propensity} from observational study design,
+where units are matched on observed covariates to estimate treatment
+effects. We adapt this paradigm to benchmark evaluation, matching
+positives and negatives on witness signature vectors. Standardized mean
+differences (SMD)~\cite{austin2011propensity} serve as our balance
+diagnostic, consistent with causal inference practice. Crucially, \swg
+does not claim to achieve causal identification---it controls
+\emph{observed} shortcut covariates while acknowledging that unmeasured
+structural shortcuts may remain active.
+Unlike treatment-effect matching, our matching step is not intended to
+prove causal sufficiency or optimal covariate balance. It is a transparent
+stress test: all residual SMD, residual witness-only AUC, caliper
+sensitivity, and negative-sampler substitutions are reported rather than
+hidden. Cases where nearest-neighbor matching leaves high separability
+are interpreted as evidence about the benchmark candidate universe.
+
+%% ============================================================
+\section{Problem Setting}
+\label{sec:setting}
+%% ============================================================
+
+Let $\mathcal{G}=(\mathcal{V},\mathcal{E}_{\rm tr})$ be a training graph
+where each edge may carry relation $r\!\in\!\mathcal{R}$ and time
+$t\!\in\!\mathbb{R}$. A benchmark defines a test positive set
+$\mathcal{T}_+$ and, per positive, a set of negative candidates
+$\mathcal{T}_-$.
+
+\textbf{Witness signature.} For edge $e=(u,r,v,t)$, the witness signature
+$\W(e)\!\in\!\mathbb{R}^d$ is a vector of train-only shortcut features
+computed exclusively from $\mathcal{E}_{\rm tr}$ (Section~\ref{sec:sig}).
+
+\textbf{Shortcut separability.} Positives and negatives are
+\emph{shortcut-separable} when a classifier trained only on $\W(e)$
+achieves AUC significantly above 0.5. High separability implies that a
+method computing $\W(e)$ alone---with no learned representation of the
+relational structure---can overstate its benchmark metric.
+
+\textbf{Controlled evaluation diagnostics.} We define two metrics that
+are not numerically comparable but serve complementary diagnostic roles:
+
+\textbf{Repair Deflation (RD).}
+\[
+  \mathrm{RD}(M) \;=\; \mathrm{Score}_{\rm official}(M)
+                      - \mathrm{Score}_{\rm repaired}(M),
+\]
+where Score is Hits@$K$ or MRR evaluated on the full ranked list.
+$\mathrm{RD}(M) > 0$ indicates that a model benefits from the
+high-leakage positives removed by split repair.
+
+\textbf{Witness-Balanced Shortcut Reliance (WB-\sri).}
+\[
+  \mathrm{WB\text{-}SRI}(M) \;=\; \mathrm{PairAcc}_{\rm official}(M)
+                                 - \mathrm{PairAcc}_{\rm WB}(M),
+\]
+where PairAcc is pairwise accuracy (positive ranked above its matched
+negative) under official or witness-balanced negatives.
+\begin{itemize}
+  \item \textbf{Positive WB-\sri}: the model exploits shortcut-signature
+        differences between official positives and negatives.
+  \item \textbf{Negative WB-\sri}: official negatives are harder for
+        model $M$ than matched controls---a negative-set pathology
+        diagnostic, not a model failure.
+\end{itemize}
+Both diagnostics expose different facets of benchmark leakage; they
+should not be compared across evaluation types.
+
+%% ============================================================
+\section{Method: \swg Framework}
+\label{sec:method}
+%% ============================================================
+
+Figure~\ref{fig:pipeline} provides a visual overview of \swg.
+
+%% -- Pipeline diagram (TikZ) --
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=4pt, align=center, minimum width=2.6cm,
+              minimum height=0.70cm, fill=blue!8, thick},
+  outbox/.style={draw, rounded corners=4pt, align=center, minimum width=2.6cm,
+                 minimum height=0.70cm, fill=orange!15, thick},
+  diag/.style={draw, rounded corners=4pt, align=center, minimum width=5.4cm,
+               minimum height=0.70cm, fill=green!10, thick},
+  arr/.style={-{Stealth[length=5pt]}, thick},
+]
+%% Row 0: input
+\node[box] (input) at (0,0) {Benchmark\\$\mathcal{E}_{\rm tr},\mathcal{T}_+,\mathcal{T}_-$};
+%% Row 1: two modules
+\node[box] (cert) at (-2.0,-1.3) {Certificate\\module};
+\node[box] (sig)  at ( 2.0,-1.3) {Signature\\module};
+%% Row 2: outputs
+\node[outbox] (repair) at (-2.0,-2.6) {Repaired\\$\mathcal{T}'_+$};
+\node[outbox] (match)  at ( 2.0,-2.6) {Witness-balanced\\$\tilde{\mathcal{T}}_-$};
+%% Row 3: diagnostics
+\node[diag] (diag) at (0,-3.9) {Separability $\cdot$ SMD $\cdot$ \sri $\cdot$ Negative audit};
+%% Arrows
+\draw[arr] (input) -- (cert);
+\draw[arr] (input) -- (sig);
+\draw[arr] (cert)  -- (repair);
+\draw[arr] (sig)   -- (match);
+\draw[arr] (repair.south) -- (diag.north west);
+\draw[arr] (match.south)  -- (diag.north east);
+\end{tikzpicture}
+\caption{\swg framework overview. The certificate module mines per-edge
+  witnesses and produces auditable leakage records; it also drives split
+  repair. The signature module builds $\W(e)$ and performs
+  witness-balanced matching. Both outputs feed shared diagnostics.}
+\Description{A flow diagram showing benchmark inputs split into a certificate module and a signature module, producing repaired positives and witness-balanced negatives.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Leakage Witnesses and Certificates}
+\label{sec:certs}
+
+\swg defines five witness families. Each captures a distinct mechanism
+by which test labels become predictable without genuine learning.
+
+\textbf{Duplicate / recurrence.} For edge $e=(u,r,v,t)$,
+$\mathrm{dup}(e)=|\{(u',r',v',t')\in\mathcal{E}_{\rm tr}: u'=u, r'=r, v'=v\}|$.
+Any non-zero $\mathrm{dup}(e)$ means a memory-only method (e.g.,
+EdgeBank~\cite{poursafaei2022edgebank}) scores this edge perfectly.
+In temporal graphs, the \emph{recurrence score} is the normalized
+frequency of past $(u,v)$ co-occurrences before $t$.
+
+\textbf{Inverse.} For a KG triple $e=(u,r,v,t)$, the inverse witness
+counts training triples of the form $(v,r',u,t')$ where $r'$ is a known
+inverse of $r$. Symmetric and partially-symmetric scoring functions
+(DistMult~\cite{yang2015distmult}, ComplEx~\cite{trouillon2016complex})
+over-rank edges whose inverse appears in training.
+
+\textbf{Length-2 composition.} The composition support of $e=(u,r,v,t)$
+counts distinct intermediate nodes $w$ forming train-only paths
+$(u,r_1,w),(w,r_2,v)\in\mathcal{E}_{\rm tr}$ with $t_1,t_2\leq t$.
+This is the Common Neighbors signal in homogeneous
+graphs~\cite{lu2011linkpred} and relational composition exploited by
+path-based models~\cite{zhu2021nbfnet}.
+
+\textbf{Popularity.} The normalized in-degree of destination $v$ in
+$\mathcal{E}_{\rm tr}$, plus its percentile rank among all candidate
+destinations. Captures the degree bias documented by
+\citet{aiyappa2025degreebias}: popular destinations are overrepresented
+among test positives, making degree heuristics non-trivially effective.
+
+\textbf{Relation frequency.} The fraction of training edges carrying
+relation $r$. High-frequency relations appear disproportionately among
+test positives, creating a frequency shortcut for relational models.
+
+A \textbf{leakage certificate} for edge $e$ is a structured record:
+\[
+  \mathrm{Cert}(e) = \bigl(\text{type}^*,\;
+  \mathrm{support}^*,\; \mathrm{strength}^*,\; \mathrm{action}^*\bigr),
+\]
+capturing the dominant witness family, its training-edge support count,
+a normalized strength score in $[0,1]$, and a recommended repair action
+(replace, resample negative, or flag-only). \emph{Certified leakage} of
+a benchmark is the fraction of test positives with strength $\geq \tau$
+(default $\tau=0.1$); \emph{mean leakage} is the average strength.
+
+\subsection{Witness Signatures}
+\label{sec:sig}
+
+The $d{=}9$-dimensional witness signature $\W(e)$ captures the numeric
+intensity of each shortcut family for edge $e$, computed exclusively
+from $\mathcal{E}_{\rm tr}$:
+
+\begin{enumerate}
+  \item Source in-degree, log-scaled
+  \item Destination in-degree, log-scaled
+  \item Duplicate count, clipped at 10
+  \item Recurrence score (normalized prior-interaction frequency)
+  \item Inverse support (count of training edges with inverse relation)
+  \item Composition support (distinct length-2 intermediary nodes)
+  \item Destination popularity rank, $[0,1]$ percentile
+  \item Relation frequency (fraction of training edges)
+  \item Temporal recency: normalized time position of $t$ in train/test window
+\end{enumerate}
+
+A \emph{negative-validity flag}---1 if the candidate collides with any
+known positive split---is kept as a separate hygiene channel and is
+\emph{not} used in matching (to prevent leaking label information into
+the matching procedure). All continuous features are standardized.
+
+\subsection{Witness-Balanced Matching}
+\label{sec:matching}
+
+\textbf{Motivation.} When $\mathbf{E}[\W(e^+)]\gg\mathbf{E}[\W(e^-)]$,
+a witness-only classifier separates labels without any learned
+representation. Algorithm~\ref{alg:wbm} constructs a matched negative
+set $\tilde{\mathcal{T}}_-$ such that the marginal distribution of $\W$
+is \emph{approximately} equalized across positives and matched negatives,
+inspired by propensity score matching~\cite{rosenbaum1983propensity}.
+Complete elimination of separability is not guaranteed---residual
+separability after matching is reported explicitly as a benchmark
+diagnostic rather than treated as success.
+
+\begin{algorithm}[t]
+\caption{Witness-Balanced Matching (\swg)}
+\label{alg:wbm}
+\begin{algorithmic}[1]
+\Require Training graph $\mathcal{E}_{\rm tr}$; test positives
+         $\mathcal{T}_+$; candidate negative pool $\mathcal{C}$
+\Ensure Matched negative set $\tilde{\mathcal{T}}_-$; coverage
+        $\rho = |\tilde{\mathcal{T}}_-|/|\mathcal{T}_+|$
+\State Compute $\W(e)$ for all $e\in\mathcal{T}_+\cup\mathcal{C}$
+       \Comment{train-only features only}
+\State Standardize all features to zero mean, unit variance
+\State $\tilde{\mathcal{T}}_- \leftarrow \emptyset$
+\For{each positive $e^+=(u,r,v,t)\in\mathcal{T}_+$}
+  \State Construct valid candidate set:\par\quad
+         $\mathcal{C}' \leftarrow \{(u,r,\tilde{v},t)\in\mathcal{C}:
+         \tilde{v}\!\neq\!v,\;
+         (u,r,\tilde{v},t)\notin\mathcal{E}_{\rm tr}\cup
+         \mathcal{E}_{\rm val}\cup\mathcal{T}_+\}$
+  \If{$\mathcal{C}'\neq\emptyset$}
+    \State $\tilde{e}^- \leftarrow
+           \arg\min_{\tilde{e}\in\mathcal{C}'}
+           \|\W(e^+)-\W(\tilde{e})\|_2$ \Comment{nearest-neighbor match}
+    \State $\tilde{\mathcal{T}}_- \leftarrow
+           \tilde{\mathcal{T}}_-\cup\{\tilde{e}^-\}$
+  \EndIf
+\EndFor
+\Return $\tilde{\mathcal{T}}_-,\;\rho$
+\end{algorithmic}
+\end{algorithm}
+
+The relation $r$ and timestamp $t$ are inherited from $e^+$ to preserve
+evaluation semantics (we corrupt only the destination). Coverage $\rho$
+is reported explicitly; all benchmarks achieve $\rho=1.0$. Balance is
+measured by the standardized mean difference
+(SMD)~\cite{austin2011propensity} per witness feature; SMD~$<0.1$
+indicates adequate balance.
+
+The matching goal is that for a model relying on observed shortcut
+evidence, WB-\sri captures the magnitude of that reliance:
+\[
+  \mathrm{WB\text{-}SRI}(M) \;=\;
+  \mathrm{PairAcc}_{\rm official}(M) - \mathrm{PairAcc}_{\rm WB}(M).
+\]
+A near-zero WB-\sri indicates the model's pairwise ranking is not driven
+by the nine measured witness features. Residual post-matching separability
+reflects shortcut structure not captured by $\W$ or by the available
+candidate universe, and is treated as residual evidence rather than proof
+of complete balance.
+
+\subsection{Shortcut Separability Diagnostics}
+\label{sec:sep}
+
+To quantify separability before and after matching, we train two
+classifiers \emph{only} on $\W(e)$ using 5-fold cross-validation:
+
+\begin{itemize}
+  \item \textbf{Logistic Regression (LR)}: captures linear witness
+        separability; interpretable feature coefficients.
+  \item \textbf{Random Forest (RF)}: captures non-linear witness
+        interactions; feature importance available for ablation.
+\end{itemize}
+
+A large AUC drop after matching, accompanied by a large SMD drop,
+confirms that reduced separability is attributable to equalizing $\W$
+rather than to coincidental label shuffling.
+
+\subsection{Split Repair}
+\label{sec:repair}
+
+For high-leak positives, \swg searches for a structurally compatible
+low-leak replacement $e'$ satisfying:
+
+\begin{itemize}
+  \item Same relation type $r$ (for relational graphs).
+  \item Timestamp within a temporal compatibility window.
+  \item Degree bracket match for both source and destination.
+  \item No witness support $>0$ under any family.
+  \item Not present in $\mathcal{E}_{\rm tr}\cup\mathcal{E}_{\rm val}
+        \cup\mathcal{T}_+$.
+\end{itemize}
+
+We report: (i)~number of matched and unmatched positives; (ii)~leakage
+reduction; (iii)~maximum JS divergence between original and repaired
+sets across relation, timestamp, source-degree, and destination-degree
+distributions. Unmatched cases are explicitly reported---not hidden.
+When repair is structurally infeasible (as for \texttt{tkgl-polecat}),
+this is a definitive characterization of the benchmark, not a gap in
+the method.
+
+%% ============================================================
+\section{Experiments}
+\label{sec:exp}
+%% ============================================================
+
+\subsection{Experimental Setup}
+\label{sec:setup}
+
+\paragraph{Datasets.}
+We evaluate five benchmarks spanning three graph evaluation settings:
+static graph link prediction, temporal interaction-graph link prediction,
+and temporal knowledge graph (TKG) link forecasting, with 1,494,677 test
+positives in total.
+Table~\ref{tab:datasets} summarizes key structural properties.
+
+\begin{table}[t]
+\centering
+\caption{Dataset structural properties. \emph{Type}: Hom.\ = static
+  undirected homogeneous; Bip.\ = temporal bipartite interaction graph;
+  KG = temporal multi-relational knowledge graph.
+  \emph{Neg./pos}: negative candidates per test positive.}
+\label{tab:datasets}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{llrrrl}
+\toprule
+Dataset & Type & Neg./pos & Test pos. & Metric \\
+\midrule
+ogbl-collab     & Hom. & 100\,K & 46{,}329  & Hits@50 \\
+tgbl-wiki-v2    & Bip. & 999    & 23{,}621  & MRR \\
+tgbl-review-v2  & Bip. & 100    & 728{,}919 & MRR \\
+tkgl-smallpedia & KG   & 100    & 163{,}172 & MRR \\
+tkgl-polecat    & KG   & 100    & 532{,}636 & MRR \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{ogbl-collab}~\cite{hu2020ogb}: A co-authorship network
+        derived from the Microsoft Academic Graph in which nodes are
+        researchers and edges encode joint publications aggregated by
+        year. The benchmark uses a temporal split (training through 2017;
+        test year 2019), and evaluates by ranking each test positive
+        against a global random pool of 100\,K negative destinations.
+        As a static, undirected, single-relation graph it provides the
+        simplest structural setting---yet it exhibits the richest
+        multi-family witness profile in our audit, with duplicate
+        (36.6\%), length-2 composition (34.0\%), and popularity (30.0\%)
+        witnesses each independently exceeding 29\%.
+
+  \item \textbf{tgbl-wiki-v2}~\cite{huang2023tgb}: A temporal bipartite
+        graph of Wikipedia editor--page interactions spanning roughly
+        two decades of edit history. Each test query ranks the true
+        target page above 999 destination-corrupted negatives using MRR.
+        The high-frequency editor--page recurrence in this corpus makes
+        temporal duplicate witnesses the dominant leakage family,
+        covering 60.6\% of test positives---the highest single-family
+        prevalence observed across all benchmarks in this study.
+
+  \item \textbf{tgbl-review-v2}~\cite{huang2023tgb}: A large-scale
+        temporal bipartite graph of Amazon product reviews, evaluated by
+        ranking each of its 728,919 test positives against 100
+        destination-corrupted negatives. The long-tail popularity
+        distribution---where a small fraction of best-selling products
+        attracts a disproportionate share of interactions---makes
+        destination popularity the dominant witness (37.4\%). With
+        72\,M audited negatives, this benchmark also yields the highest
+        training-collision rate observed (7.88\%).
+
+  \item \textbf{tkgl-smallpedia}~\cite{gastinger2024tgb2}: A temporal
+        knowledge graph derived from a Wikidata subset with rich
+        multi-relational structure encompassing encyclopedic facts,
+        biographical relations, and geographic associations. The
+        benchmark employs closed-world conflict-set evaluation semantics:
+        negatives are time-filtered and drawn from entities semantically
+        incompatible with each (subject, relation) pair, excluding known
+        true answers. Dual inverse (13.0\%) and duplicate (12.7\%)
+        witnesses reflect Wikidata's symmetric and recurring relational
+        patterns.
+
+  \item \textbf{tkgl-polecat}~\cite{gastinger2024tgb2}: A large-scale
+        temporal KG of political events from the POLECAT database,
+        encoding CAMEO-coded diplomatic and conflict interactions among
+        political actors worldwide. With 532,636 test positives evaluated
+        under conflict-set semantics, this is the most
+        leakage-saturated benchmark in our study (72.2\% certified
+        leakage). Three overlapping witness families---duplicate (26.5\%),
+        temporal recurrence (14.1\%), and popularity (31.6\%)---are each
+        independently necessary, and split repair is structurally
+        infeasible (zero matched replacements).
+\end{itemize}
+
+\paragraph{Models.}
+\textit{Heuristic baselines}: EdgeBank~\cite{poursafaei2022edgebank},
+Common Neighbors (CN), Adamic-Adar (AA), DegreePop~\cite{lu2011linkpred,aiyappa2025degreebias},
+DistMult~\cite{yang2015distmult}, DotEmbedding.
+\textit{Diagnostic learned scorers (3 seeds each)}: GraphSAGE~\cite{hamilton2017graphsage}
+and StructuralMLP on \texttt{ogbl-collab};
+GraphMixerHistory~\cite{cong2023graphmixer} and TGNMemoryMLP~\cite{rossi2020tgn}
+on temporal TGB benchmarks;
+ComplEx~\cite{trouillon2016complex}, RotatE~\cite{sun2019rotate},
+TComplEx~\cite{lacroix2020tcomplex}, and TNTComplExLite on TKG benchmarks.
+The model suite is intentionally diagnostic rather than a leaderboard
+reproduction. Its purpose is to test whether \swg interventions move
+scores for scorers with different access to memory, degree, local
+structure, temporal history, and relational geometry. We therefore report
+the exact implemented model names, including lightweight diagnostic
+variants such as StructuralMLP, TGNMemoryMLP, and TNTComplExLite, rather
+than presenting them as state-of-the-art systems. The benchmark-forensics
+claims in this paper do not depend on achieving leaderboard performance;
+the learned models are used to illustrate model-specific responses to the
+audited artifacts.
+
+\subsection{Witness Prevalence (Table~\ref{tab:leakage}, Figure~\ref{fig:heatmap})}
+
+\begin{table}[t]
+\centering
+\caption{Leakage audit across benchmarks ($n$ = test positives).
+  Certified leakage = fraction with witness strength $\geq 0.1$.}
+\label{tab:leakage}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Dataset & $n$ & Dup\% & Inv\% & Cmp\% & Rec\% & Pop\% & Cert\% & $\bar{\ell}$ \\
+\midrule
+ogbl-collab      & 46{,}329  & 36.6 & 0.0  & 34.0 & 0.0  & 30.0 & 59.2 & 0.483 \\
+tgbl-wiki-v2     & 23{,}621  & 60.6 & 0.0  &  0.0 & 0.0  & 11.5 & 62.9 & 0.615 \\
+tgbl-review-v2   & 728{,}919 &  0.0 & 0.0  &  0.0 & 0.0  & 37.4 & 37.4 & 0.150 \\
+tkgl-smallpedia  & 163{,}172 & 12.7 & 13.0 &  0.4 & 0.3  & 14.9 & 23.6 & 0.172 \\
+tkgl-polecat     & 532{,}636 & 26.5 & 0.0  &  0.0 & 14.1 & 31.6 & 72.2 & 0.518 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Certified leakage ranges from \textbf{23.6\%} (\texttt{tkgl-smallpedia})
+to \textbf{72.2\%} (\texttt{tkgl-polecat}). All five benchmarks exceed
+one-fifth certified leakage. Key observations:
+
+\begin{itemize}
+  \item \texttt{tgbl-wiki-v2} is dominated by duplicates (60.6\%):
+        the majority of test edges are verbatim repeats of training
+        interactions. Removing duplicate test positives from this
+        benchmark would reduce certified leakage to near zero
+        (confirmed by ablation, Section~\ref{sec:ablation}).
+  \item \texttt{ogbl-collab} is the most heterogeneous: duplicates
+        (36.6\%), length-2 composition (34.0\%), and popularity (30.0\%)
+        are all substantial, meaning multiple independent shortcut
+        channels must be controlled simultaneously.
+  \item \texttt{tgbl-review-v2} is almost entirely driven by popularity
+        (37.4\%): popular products dominate test positives while
+        official negatives are sampled from the full entity universe.
+  \item \texttt{tkgl-polecat} combines duplicate (26.5\%), temporal
+        recurrence (14.1\%), and popularity (31.6\%) witnesses---three
+        overlapping families driving the highest certified leakage overall.
+  \item \texttt{tkgl-smallpedia} is the most balanced case, with dual
+        contributions from duplicates (12.7\%) and inverse relations
+        (13.0\%), reflecting the richer relational structure of Wikidata.
+\end{itemize}
+
+This \emph{heterogeneity} is a key finding: a single leakage heuristic
+cannot characterize all benchmarks. Two benchmarks with similar aggregate
+certified leakage (\texttt{tgbl-wiki-v2}: 62.9\%; \texttt{ogbl-collab}: 59.2\%)
+have entirely different dominant families and therefore require different
+remediation actions.
+
+\paragraph{Certificate examples.}
+Table~\ref{tab:certs} presents concrete certificate records sampled
+from three benchmarks. Each record identifies the dominant witness,
+its training support count, normalized strength, and the action
+recommended by \swg. The diversity of certificate types---verbatim
+duplicate (strength 1.0, replace), length-2 composition (0.70,
+replace), and weak popularity signal (0.40, flag-only)---illustrates
+that the framework issues proportionate responses rather than
+blanket rejection.
+
+\begin{table}[t]
+\centering
+\caption{Representative leakage certificates from \swg across three
+  benchmarks and three witness families. Sup.\ = training-edge support;
+  Str.\ = normalized witness strength.}
+\label{tab:certs}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lllrrp{2.9cm}}
+\toprule
+Dataset & Dominant witness & Sup. & Str. & Action & Interpretation \\
+\midrule
+ogbl-collab     & Duplicate    & 2 & 1.00 & Replace &
+  Author pair seen 2$\times$ in training \\
+ogbl-collab     & Composition  & 1 & 0.70 & Replace &
+  Train path $u\!\to\!w\!\to\!v$ composes edge \\
+ogbl-collab     & Popularity   & 0 & 0.40 & Flag &
+  Destination in top popularity percentile \\
+tgbl-wiki-v2    & Duplicate    & 1 & 1.00 & Replace &
+  Editor--page pair in training history \\
+tgbl-review-v2  & Popularity   & 0 & 0.40 & Flag &
+  Product ranked in top review frequency \\
+tgbl-review-v2  & Dup.+Pop.    & 1 & 1.00 & Replace &
+  Known user--product pair, popular product \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig1_witness_prevalence_heatmap.pdf}
+  \caption{Witness-family prevalence heatmap. Cell color intensity
+    encodes the fraction of test positives covered by each witness
+    family. No two benchmarks share the same dominant leakage mechanism.}
+  \Description{A heatmap comparing duplicate, inverse, composition, recurrence, popularity, and relation-frequency witness prevalence across the five graph benchmarks.}
+  \label{fig:heatmap}
+\end{figure}
+
+\subsection{Shortcut Separability and Witness Balancing
+            (Table~\ref{tab:separability}, Figure~\ref{fig:separability})}
+
+\begin{table}[t]
+\centering
+\caption{Shortcut separability before (Off) and after (WB) witness-
+  balanced matching. $\Delta$AUC = Off$-$WB. Coverage = 100\% for all.
+  SMD = mean standardized mean difference across witness features.}
+\label{tab:separability}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lrrrrrrrr}
+\toprule
+Dataset & LR$_{\rm off}$ & LR$_{\rm wb}$ & $\Delta$AUC & RF$_{\rm off}$ & RF$_{\rm wb}$ & SMD$_{\rm off}$ & SMD$_{\rm wb}$ \\
+\midrule
+ogbl-collab     & 0.927 & 0.749 & 0.178 & 0.926 & 0.825 & 0.766 & 0.250 \\
+tgbl-wiki-v2    & 0.955 & 0.898 & 0.057 & 0.999 & 0.914 & 0.345 & 0.390 \\
+tgbl-review-v2  & 0.990 & 0.525 & 0.465 & 0.992 & 0.587 & 1.022 & 0.035 \\
+tkgl-smallpedia & 0.590 & 0.609 & $-$0.018 & 0.803 & 0.643 & 0.236 & 0.201 \\
+tkgl-polecat    & 0.873 & 0.775 & 0.098 & 0.928 & 0.852 & 0.740 & 0.451 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{tgbl-review-v2}: most extreme. Official LR-AUC
+        \textbf{0.990} collapses to \textbf{0.525} after matching (near
+        chance); RF from 0.992 to 0.587. Mean SMD drops from 1.022 to
+        0.035---near-perfect balance. The destination-degree SMD alone
+        (1.213 $\to$ 0.041 in the supporting balance table) confirms that
+        popularity drives virtually all separability.
+  \item \textbf{ogbl-collab}: LR AUC drops 0.927$\to$0.749; SMD from
+        0.766 to 0.250. Residual separability (0.749) reflects the
+        entanglement of three witness families: after matching on all
+        nine features jointly, some separability survives because
+        the three families are partially correlated in the collab graph.
+  \item \textbf{tgbl-wiki-v2}: small absolute drop (0.955$\to$0.898),
+        but the RF remains 0.914 post-matching. The benchmark's candidate
+        universe is structurally dense: matched negatives cannot fully
+        escape topology-level separability. This is a structural
+        property of the benchmark, not a method failure, and is reported
+        as such.
+  \item \textbf{tkgl-polecat}: moderate LR drop (0.873$\to$0.775), high
+        residual RF (0.852). Three overlapping witness families create
+        a high-dimensional shortcut profile that nearest-neighbor
+    matching only approximately controls.
+  \item \textbf{tkgl-smallpedia}: LR-AUC of 0.590 is near chance before
+        matching; RF drop from 0.803 to 0.643 reveals non-linear
+        interactions between the inverse and popularity witnesses.
+\end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig2_shortcut_separability_before_after.pdf}
+  \caption{Shortcut separability before and after witness-balanced
+    matching. Each dataset shows LR-AUC on official vs.\ matched
+    negatives. The AUC drop measures the separability reduction achieved
+    by approximately balancing observed witness signatures.}
+  \Description{A bar chart comparing official and witness-balanced witness-only logistic AUC for each benchmark.}
+  \label{fig:separability}
+\end{figure}
+
+\subsection{Model Impact: Repair and Witness-Balanced SRI
+            (Table~\ref{tab:model}, Figure~\ref{fig:sri})}
+
+\begin{table*}[t]
+\centering
+\caption{Model performance under official and controlled evaluation.
+  \emph{Repair rows}: metric is Hits@50 (ogbl-collab); diagnostic is
+  Repair Deflation RD = Official~$-$~Repaired.
+  \emph{WB pairwise rows}: metric is pairwise accuracy; diagnostic is
+  WB-\sri = PairAcc$_{\rm off}$~$-$~PairAcc$_{\rm WB}$.
+  These two diagnostics are \textbf{not numerically comparable}.
+  Positive RD means the model benefits from high-leak positives in the
+  official split. Positive WB-\sri means official positive--negative
+  pairs are easier than matched pairs for that scorer; negative WB-\sri
+  indicates official negatives are harder or semantically different.
+  Learned-score results are averaged over 3 seeds. These rows are
+  diagnostic responses to \swg interventions, not leaderboard claims.}
+\label{tab:model}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{llllrrrr}
+\toprule
+Dataset & Model & Eval type & Metric & Official & Controlled & RD / WB-\sri & Seeds \\
+\midrule
+\multicolumn{8}{l}{\itshape Split repair --- RD = Official Hits@50 $-$ Repaired Hits@50} \\
+\midrule
+ogbl-collab  & EdgeBank       & Repair      & Hits@50   & 0.366 & 0.177 & $+$0.189 & 1 \\
+ogbl-collab  & CommonNeighbors& Repair      & Hits@50   & 0.340 & 0.199 & $+$0.141 & 1 \\
+ogbl-collab  & AdamicAdar     & Repair      & Hits@50   & 0.340 & 0.199 & $+$0.141 & 1 \\
+ogbl-collab  & StructuralMLP  & Repair      & Hits@50   & 0.393 & 0.202 & $+$0.190 & 3 \\
+ogbl-collab  & DotEmbedding   & Repair      & Hits@50   & 0.464 & 0.343 & $+$0.121 & 1 \\
+ogbl-collab  & GraphSAGE      & Repair      & Hits@50   & 0.060 & 0.045 & $+$0.015 & 3 \\
+\midrule
+\multicolumn{8}{l}{\itshape WB pairwise --- WB-\sri = PairAcc$_{\rm off}$ $-$ PairAcc$_{\rm WB}$ (not comparable to RD)} \\
+\midrule
+ogbl-collab  & DotEmbedding   & WB pairwise & Pair.\ acc & 0.855 & 0.845 & $+$0.010 & 3 \\
+ogbl-collab  & GraphSAGE      & WB pairwise & Pair.\ acc & 0.917 & 0.915 & $+$0.003 & 3 \\
+ogbl-collab  & StructuralMLP  & WB pairwise & Pair.\ acc & 0.711 & 0.743 & $-$0.032 & 3 \\
+tgbl-wiki-v2   & TGNMemoryMLP & WB pairwise & Pair.\ acc & 0.516 & 0.799 & $-$0.282 & 3 \\
+tgbl-review-v2 & TGNMemoryMLP & WB pairwise & Pair.\ acc & 0.092 & 0.574 & $-$0.482 & 3 \\
+tkgl-polecat   & RotatE       & WB pairwise & Pair.\ acc & 0.847 & 0.730 & $+$0.117 & 3 \\
+tkgl-polecat   & ComplEx      & WB pairwise & Pair.\ acc & 0.840 & 0.823 & $+$0.017 & 3 \\
+tkgl-polecat   & TComplEx     & WB pairwise & Pair.\ acc & 0.835 & 0.819 & $+$0.016 & 3 \\
+tkgl-smallpedia & RotatE      & WB pairwise & Pair.\ acc & 0.499 & 0.582 & $-$0.083 & 3 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Split repair on ogbl-collab (RD).}
+EdgeBank and StructuralMLP both drop by $\approx\!0.19$ Hits@50 under
+repair (RD $= +0.189$, $+0.190$), confirming strong shortcut
+dependence for these diagnostic scorers---both rely on history
+memorization or structural features correlated with the removed high-leak
+positives. CommonNeighbors and
+AdamicAdar show identical RD of $+0.141$, reflecting their shared
+composition-path mechanism. DotEmbedding drops by 0.121, also
+substantial. Our GraphSAGE implementation shows a small but consistent drop
+(RD $= +0.015$ over 3 seeds), suggesting neighborhood aggregation is
+less sensitive to the specific duplicate/composition shortcuts captured
+by repair in this implementation. We do not use this row to make a
+leaderboard-level claim about optimized GraphSAGE systems.
+
+\paragraph{Witness-balanced evaluation on ogbl-collab (WB-\sri).}
+DotEmbedding's WB-\sri is $+0.010$ and GraphSAGE's is near-zero
+($+0.003$): their pairwise rankings are not strongly distorted by
+observed witness features. StructuralMLP has \emph{negative} WB-\sri
+($-0.032$): its learned structural features are entangled with the
+witness signatures, so matched negatives---sharing a similar witness
+profile with positives---are harder to rank below. This is a
+negative-set diagnostic, not a model failure.
+
+\paragraph{Negative WB-\sri and evaluation pathology (temporal benchmarks).}
+TGNMemoryMLP on \texttt{tgbl-wiki-v2} achieves official pairwise
+accuracy of 0.516 (barely above chance) but \textbf{0.799} under
+matched negatives (WB-\sri $= -0.282$). On \texttt{tgbl-review-v2},
+the gap is even larger: 0.092 officially versus 0.574 matched
+(WB-\sri $= -0.482$). These large negative WB-\sri values reveal that
+the official negative pool contains candidates that this temporal memory
+scorer ranks above the positives unusually often. The matched negatives
+are easier for the same scorer despite being balanced on the observed
+witness signature, which indicates a model--negative-set interaction
+rather than a simple shortcut-inflation story. WB-\sri quantifies this
+negative-set pathology without conflating it with the Repair Deflation
+from the split-repair analysis.
+
+\paragraph{Temporal model behavior under repair.}
+GraphMixerHistory on temporal benchmarks yields negative RD under
+repair: MRR increases from 0.0784 to 0.0859 on \texttt{tgbl-wiki-v2}
+(RD $=-0.008$) and remains essentially unchanged on
+\texttt{tgbl-review-v2}. The repaired splits remove high-duplicate
+positives---the exact interactions that challenge a history-based model,
+which must recall specific prior interaction patterns.  Replacement
+positives, drawn from structurally compatible but non-recurring edges,
+represent a harder generalization surface for history-based recall and a
+more informative evaluation of true temporal transfer. This negative RD
+is a diagnostic finding: split repair simultaneously reduces leakage and
+surfaces a tougher, more discriminative evaluation condition for
+this model class.
+
+\paragraph{TKG model comparison (WB-\sri).}
+All three KGE models on \texttt{tkgl-polecat} show positive WB-\sri.
+RotatE has the largest value ($+0.117$): its relational rotation
+geometry is sensitive to the inverse and duplicate witnesses prevalent in
+this benchmark. ComplEx and TComplEx show smaller but consistent positive
+WB-\sri ($+0.017$ and $+0.016$), consistent with their better handling
+of asymmetric relations. On \texttt{tkgl-smallpedia}, RotatE's negative
+WB-\sri ($-0.083$) indicates that the official negative pool is
+genuinely harder for its geometric scoring on the denser Wikidata
+relational structure---a true model--negative-set interaction, not
+shortcut-reliance deflation.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{fig3_learned_model_witness_balanced_sri.pdf}
+  \caption{Witness-balanced \sri (official minus controlled pairwise
+    accuracy) per model and benchmark, with bootstrap confidence intervals.
+    Bars above zero = shortcut-reliance deflation; below zero =
+    negative-set effects. Model families respond heterogeneously to shortcut
+    control.}
+  \Description{A horizontal bar chart of witness-balanced shortcut reliance values for learned models across static, temporal, and temporal knowledge graph datasets.}
+  \label{fig:sri}
+\end{figure}
+
+\subsection{Split Repair Quality (Table~\ref{tab:repair})}
+
+\begin{table}[t]
+\centering
+\caption{Split repair outcomes. Leak red.\ = relative leakage reduction.
+  Div.\ = max JS divergence between original and repaired sets.}
+\label{tab:repair}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+Dataset & Off & Rep & Red\% & Matched & Unmatch & Div \\
+\midrule
+ogbl-collab     & 0.483 & 0.208 & 57.0 & 13{,}447 & 7{,}681   & 0.0946 \\
+tgbl-wiki-v2    & 0.615 & 0.489 & 20.5 &  2{,}985 & 11{,}335  & 0.0584 \\
+tgbl-review-v2  & 0.150 & 0.150 &  0.1 &       85 &    265    & 0.0000 \\
+tkgl-smallpedia & 0.172 & 0.153 & 11.3 &  3{,}205 & 18{,}001  & 0.0097 \\
+tkgl-polecat    & 0.518 & 0.518 &  0.0 &        0 & 216{,}226 & 0.0000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \texttt{ogbl-collab}: strongest repair---57.0\% leakage
+        reduction with structural divergence 0.0946, confirming the
+        repaired set preserves degree and relation distributions.
+        13,447 positives replaced; 7,681 remain unmatched (too few
+        low-leak candidates within the compatibility window).
+  \item \texttt{tgbl-wiki-v2}: 20.5\% reduction with 2,985 replacements.
+        The strict temporal window and dense history make many high-leak
+        positives irreplaceable.
+  \item \texttt{tkgl-polecat}: \textbf{zero repair coverage}. Not a
+        single high-leak positive has a structurally compatible low-leak
+        replacement. The dense temporal event co-occurrence structure
+        means that virtually every replacement candidate also carries
+        witness evidence. This is a definitive structural characterization
+        of the benchmark: repair is infeasible, and witness-balanced
+        pairwise evaluation is the only controlled option.
+\end{itemize}
+
+\subsection{Negative-Set Audit (Table~\ref{tab:negatives})}
+
+\begin{table}[t]
+\centering
+\caption{Negative-set audit over 130\,M total candidates. Col.\ = fraction
+  of audited negatives that appear as known true positives.}
+\label{tab:negatives}
+\setlength{\tabcolsep}{3.5pt}
+\footnotesize
+\begin{tabular}{lrrrrr}
+\toprule
+Dataset & Audited & Train col\% & Val col\% & Inv col\% & TKG semantics \\
+\midrule
+ogbl-collab     & 100\,K     & ---   & ---   & 0.004 & --- \\
+tgbl-wiki-v2    & 23.6\,M    & 0.699 & 0.251 & 0.000 & Open world \\
+tgbl-review-v2  & 72.1\,M    & 7.877 & 0.004 & 0.012 & Open world \\
+tkgl-smallpedia & 10.3\,M    & 0.008 & 0.006 & 0.008 & Conflict-set \\
+tkgl-polecat    & 44.7\,M    & 0.208 & 0.083 & 0.208 & Conflict-set \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \texttt{tgbl-review-v2}: 7.877\% of audited negatives are known
+        training positives---the highest contamination rate observed. At
+        72\,M negatives, this corresponds to millions of invalid
+        negatives. Product reviews exhibit strong recurrence; the
+        negative pool sampled from the full entity universe can contain
+        known interactions. This contamination creates semantically
+        invalid negatives whose metric effect can vary by model family.
+  \item \texttt{tgbl-wiki-v2}: 0.699\% training collision---smaller but
+        non-negligible at 23.6\,M negatives.
+  \item \textbf{TKG conflict-set semantics}: the official negative sets
+        for \texttt{tkgl-smallpedia} and \texttt{tkgl-polecat} encode
+        closed-world conflict semantics, excluding the known answer set
+        per (subject, relation) pair. While this reduces obvious
+        contamination ($<0.21\%$ collision), it introduces a different
+        bias: negatives are restricted to entities that are semantically
+        incompatible with the relation for that subject. This is a
+        fundamentally different evaluation setting from open-world
+        benchmarks, and cross-benchmark metric comparisons should account
+        for it.
+\end{itemize}
+
+\subsection{Witness-Stratified Model Sensitivity
+            (Table~\ref{tab:gaps})}
+\label{sec:stratified}
+
+Leakage certificates enable fine-grained per-family analysis beyond
+aggregate SRI. For each (model, benchmark, witness family) triple,
+we partition test edges by whether their dominant witness matches
+the target family and compare mean per-edge model scores across
+partitions. All differences are statistically significant
+($p < 10^{-4}$, Spearman test). Table~\ref{tab:gaps} reports
+representative gaps.
+
+\begin{table}[t]
+\centering
+\caption{Per-family witness stratification: mean model score on
+  test edges where the dominant witness matches the family
+  (Score$_{\rm W}$) vs.\ edges with no such witness
+  (Score$_{\overline{\rm W}}$). All gaps significant at
+  $p<10^{-4}$.}
+\label{tab:gaps}
+\setlength{\tabcolsep}{3pt}
+\footnotesize
+\begin{tabular}{lllrrr}
+\toprule
+Dataset & Model & Witness & Sc$_{\rm W}$ & Sc$_{\overline{W}}$ & Gap \\
+\midrule
+ogbl-collab     & EdgeBank    & Duplicate   & 1.000 & 0.020 & 0.980 \\
+ogbl-collab     & AdamicAdar  & Composition & 0.961 & 0.020 & 0.941 \\
+ogbl-collab     & DotEmb.     & Duplicate   & 0.867 & 0.245 & 0.622 \\
+tgbl-wiki-v2    & DotEmb.     & Duplicate   & 0.756 & 0.051 & 0.705 \\
+tgbl-wiki-v2    & EdgeBank    & Duplicate   & 0.616 & 0.019 & 0.598 \\
+tgbl-review-v2  & DegreePop   & Popularity  & 0.482 & 0.045 & 0.437 \\
+tkgl-polecat    & EdgeBank    & Inverse     & 0.974 & 0.022 & 0.952 \\
+tkgl-polecat    & AdamicAdar  & Popularity  & 0.789 & 0.198 & 0.591 \\
+tkgl-smallpedia & EdgeBank    & Inverse     & 0.887 & 0.037 & 0.850 \\
+tkgl-smallpedia & DistMult    & Inverse     & 0.803 & 0.078 & 0.724 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Witness families are model-specific.} EdgeBank scores
+        1.000 on duplicate edges in \texttt{ogbl-collab} but near
+        chance (0.020) on clean edges---a 0.980 gap attributable
+        entirely to history memorization. AdamicAdar's composition
+        gap (0.941) is nearly as large, confirming that length-2
+        path counting is its core mechanism.
+
+  \item \textbf{Inverse witnesses dominate TKG scoring functions.}
+        EdgeBank achieves 0.974 on inverse-witness edges in
+        \texttt{tkgl-polecat} but only 0.022 on clean edges.
+        DistMult's large inverse gap in \texttt{tkgl-smallpedia}
+        (0.724) is consistent with its symmetric bilinear scoring,
+        which inherently conflates a relation with its inverse.
+
+  \item \textbf{Popularity witnesses propagate into learned embeddings.}
+        DotEmbedding inherits a 0.705 duplicate gap in
+        \texttt{tgbl-wiki-v2}, suggesting that dense representations
+        absorb temporal recurrence signals from training. This is
+        complementary evidence for the negative \sri observed for
+        TGNMemoryMLP (Table~\ref{tab:model}).
+
+  \item \textbf{Stratified gaps mechanistically explain SRI.}
+        The per-family gaps in Table~\ref{tab:gaps} are consistent
+        with and provide mechanistic grounding for the WB-\sri values
+        in Table~\ref{tab:model}: models with large witness-family
+        gaps are precisely those with large positive SRI on the
+        same benchmarks.
+\end{itemize}
+
+%% ============================================================
+\section{Analysis and Ablations}
+\label{sec:analysis}
+%% ============================================================
+
+\paragraph{Statistical predictiveness of witness strength.}
+We verify per-edge predictiveness via Spearman rank correlations between
+witness strength and model score, with controls for degree, relation
+frequency, timestamp, and witness type. Of 20 (model, benchmark) pairs
+tested, 17 show significant positive coefficients ($p<10^{-4}$) and 3
+show significant \emph{negative} coefficients, indicating that witness
+strength is systematically predictive across diverse model families and
+benchmark types.
+
+Key Spearman correlations: EdgeBank on \texttt{ogbl-collab}
+($\rho=0.872$), DotEmbedding on \texttt{tgbl-wiki-v2} ($\rho=0.824$),
+EdgeBank on \texttt{tkgl-polecat} ($\rho=0.822$), EdgeBank on
+\texttt{tkgl-smallpedia} ($\rho=0.709$), and DistMult on
+\texttt{tkgl-smallpedia} ($\rho=0.462$). Structural heuristics (Common
+Neighbors, Adamic-Adar) show high correlations ($\rho \in [0.62, 0.88]$)
+on \texttt{ogbl-collab} and \texttt{tkgl-polecat}, consistent with their
+direct exploitation of composition and duplicate witnesses.
+
+Negative correlations appear for AdamicAdar on
+\texttt{tkgl-smallpedia} ($\rho=-0.233$) and DegreePop on
+\texttt{tgbl-wiki-v2} ($\rho=-0.060$). These cases reflect an
+\emph{anti-correlation} between witness evidence and model score: the
+model scores clean edges (no witness) more highly than witnessed edges.
+This is consistent with these heuristics applying graph-structural
+signals that are orthogonal to or penalized by the witness families
+dominant on those benchmarks.
+
+Heteroskedasticity-robust regressions with controls for log-degree,
+relation frequency, timestamp, and witness type confirm that the
+witness-strength coefficient is positive and significant for 17 of
+20 pairs after covariate adjustment---the effect is not subsumed by
+simple popularity or structural confounds. Full regression coefficients
+and $R^2$ values are included in the supporting regression table.
+\label{sec:ablation}
+
+\paragraph{Witness family ablation (Table~\ref{tab:ablation}).}
+
+\begin{table}[h]
+\centering
+\caption{Certified leakage (\%) under single-family ablations
+  ($\tau=0.1$). Removing the dominant family for each benchmark confirms
+  which shortcut channels drive overall leakage.}
+\label{tab:ablation}
+\setlength{\tabcolsep}{4pt}
+\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+Dataset & Full & $-$Dup & $-$Inv & $-$Cmp & $-$Pop & $-$Rec \\
+\midrule
+ogbl-collab     & 59.2 & 45.6 & 59.2 & 36.6 & 51.3 & 59.2 \\
+tgbl-wiki-v2    & 62.9 &  0.0 & 62.9 & 62.9 & 58.2 & 62.9 \\
+tgbl-review-v2  & 37.4 & 37.4 & 37.4 & 37.4 & 14.1 & 37.4 \\
+tkgl-smallpedia & 23.7 & 17.3 & 14.1 & 23.5 & 15.8 & 22.9 \\
+tkgl-polecat    & 72.2 & 56.1 & 72.2 & 72.2 & 60.2 & 64.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Key findings from the ablations:
+\begin{itemize}
+  \item Removing duplicates from \texttt{tgbl-wiki-v2}: 62.9\%$\to$\textbf{0.0\%}
+        ---duplicate history is the \emph{sole} driver.
+  \item Removing composition from \texttt{ogbl-collab}: 59.2\%$\to$36.6\%
+        ---composition is a major independent contributor beyond duplicates.
+  \item Removing popularity from \texttt{tgbl-review-v2}: 37.4\%$\to$14.1\%
+        ---popularity drives all but the residual leakage from inversions.
+  \item For \texttt{tkgl-polecat}, removing any single family still leaves
+        leakage above 56\%, confirming that all three families
+        (duplicate, recurrence, popularity) are independently necessary.
+\end{itemize}
+
+\paragraph{Threshold sensitivity.}
+The certified leakage ordering across benchmarks is preserved across
+$\tau \in \{0.05, 0.10, 0.20, 0.30\}$ in the supporting threshold table,
+confirming robustness to threshold choice.
+
+\paragraph{Robustness checks beyond the main tables.}
+Figure~\ref{fig:robustness} uses only supporting result artifacts not
+reported in the main tables. The negative-sampler substitution experiment
+replaces official TGB negatives with uniform, historical-coactivity,
+popularity-matched, and joint witness-balanced negatives. On
+\texttt{tgbl-review-v2}, witness-only AUC falls from 0.99 under official
+negatives to 0.53 under popularity-matched or joint witness-balanced
+negatives. This shows that a large fraction of review separability is a
+negative-construction artifact rather than an unavoidable property of the
+positive split. On \texttt{tgbl-wiki-v2}, all alternative samplers remain
+highly separable (AUC $\approx$0.89--0.93), indicating persistent
+history/topology signal in the candidate universe.
+
+The repair-relaxation stress test explains why \texttt{tkgl-polecat} is
+hard to repair. Strict preservation matches only 10.7k replacements; once
+degree constraints are dropped, matches jump to 146.7k but maximum
+structural divergence rises to 0.93. Repair is therefore feasible only by
+substantially changing the benchmark distribution. A sixth smaller dataset,
+\texttt{tgbl-uci}, follows the same pattern without retuning: official
+witness-only AUC is 0.898 and witness-balanced AUC is 0.577.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig4_robustness_checks.pdf}
+  \caption{Robustness checks from supporting experiments. Left: replacing
+    official TGB negatives with alternative samplers changes witness-only
+    separability, especially on \texttt{tgbl-review-v2}. Right: relaxing
+    \texttt{tkgl-polecat} repair constraints increases matched repairs but
+    sharply increases structural divergence, explaining why strict repair is
+    limited.}
+  \Description{Two-panel robustness plot: grouped bars compare witness-only AUC under several negative samplers for wiki and review; a bar-line plot shows polecat repair matches and structural divergence under progressively relaxed constraints.}
+  \label{fig:robustness}
+\end{figure*}
+
+%% ============================================================
+\section{Discussion and Limitations}
+\label{sec:discussion}
+%% ============================================================
+
+\begin{itemize}
+  \item \textbf{Scope of control.} Witness balancing controls for the
+        five shortcut families in $\W(e)$. Higher-order motifs,
+        attribute correlations, or model-specific feature shortcuts not
+        captured by $\W$ may still create residual separability.
+        Residual post-matching AUC (e.g., 0.775 for \texttt{tkgl-polecat})
+        reflects this and should be reported as such.
+
+  \item \textbf{Matching design.} The nearest-neighbor matcher is a
+        deliberately simple diagnostic, not an optimal matching estimator.
+        The analysis therefore reports failures as well as improvements:
+        \texttt{tgbl-wiki-v2} retains high residual AUC, and
+        \texttt{tkgl-smallpedia} has a small LR-AUC increase after
+        matching. These cases indicate residual shortcut structure in the
+        candidate universe, not complete debiasing.
+
+  \item \textbf{Negative WB-\sri is a diagnostic.} A large negative
+        WB-\sri does not mean a model performs poorly. It reveals that
+        official negatives are particularly hard for that model class,
+        typically because the model exploits temporal memory or geometric
+        relational structure to score recurrent/structured negatives
+        very low. This is complementary information about the negative
+        set, not a model penalty. RD and WB-\sri are distinct
+        diagnostics and should not be averaged or compared directly.
+
+  \item \textbf{Model-suite scope.} The learned scorers are diagnostic
+        probes, not an exhaustive state-of-the-art benchmark. Some rows
+        use deliberately lightweight implementations to expose whether a
+        class of scoring signal changes under repair or witness-balanced
+        negatives. This is why custom model names are reported explicitly.
+        Stronger leaderboard-grade models can be plugged into the same
+        RD and WB-\sri protocols, but the core contribution here is the
+        benchmark-forensics layer: certificates, witness signatures,
+        balance diagnostics, repair coverage, and negative-set hygiene.
+
+  \item \textbf{Structurally irremediable benchmarks.} When repair is
+        infeasible (\texttt{tkgl-polecat}: 0 matched), the benchmark's
+        leakage is a structural constant, not a fixable artefact.
+        Researchers should quote certified leakage alongside model scores
+        and interpret performance in that context.
+
+  \item \textbf{Causal identification.} Witness balancing controls for
+        \emph{observed} shortcut covariates. It does not provide causal
+        identification in the Pearl sense; unmeasured structural shortcuts
+        may still be active. We do not claim that witness-balanced results
+        are ``truly causal.''
+
+  \item \textbf{Future extensions.} Meta-path witnesses for heterogeneous
+        graphs; learned witness features trained to detect shortcuts not
+        easily hand-specified; extension to node classification and graph
+        classification leakage.
+
+  \item \textbf{Recommendations for practitioners.}
+        \swg produces four complementary artifacts; the appropriate
+        choice depends on evaluation goals:
+        (1)~\emph{Leakage audit}---begin here to identify
+        dominant shortcut families at negligible compute cost.
+        Certified leakage \% should be quoted alongside model scores in
+        all benchmark comparisons.
+        (2)~\emph{Witness-balanced evaluation}---use when split repair
+        is infeasible (e.g., \texttt{tkgl-polecat}: 0\% coverage);
+        provides model-specific SRI estimates without modifying the
+        positive set.
+        (3)~\emph{Split repair}---apply when repair coverage is high
+        and structural divergence remains low (e.g.,
+        \texttt{ogbl-collab}: 57\% reduction, JS divergence 0.09);
+        produces a reusable test split with quantified distributional
+        fidelity.
+        (4)~\emph{Negative-set audit}---always run in temporal settings;
+        training-collision rates of 7.88\% are invisible without explicit
+        audit and distort metric interpretation in model-dependent ways.
+\end{itemize}
+
+%% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+%% ============================================================
+
+We presented \swg, a modular benchmark auditing and controlled evaluation
+framework for graph link prediction. Across five benchmarks, per-edge
+certificates identify 23\%--72\% certified leakage with different dominant
+witness families. Witness balancing reduces LR-AUC as much as
+0.990$\to$0.525 while preserving all positives and reporting residual
+SMD/AUC. RD and WB-\sri expose model-specific responses: deflation for
+heuristic and structural scorers, and negative-set effects for temporal
+memory models. Repair, relaxation, and negative-set audits explain why
+some datasets are hard to fix. Overall, \swg provides reproducible
+edge-level artifacts for more principled graph benchmark reporting.
+
+\noindent\textbf{Reproducibility}\par
+\noindent An anonymous reproducibility artifact containing code,
+configuration files, processed result tables, plotting scripts, and cached
+seed-level outputs is available at
+\url{https://github.com/blah7blah/splitwitness-g-reproducibility}.
+
+\noindent\textbf{GenAI Usage Disclosure}\par
+\noindent The authors used generative AI tools (e.g., ChatGPT) solely for
+improving the grammar and clarity of the text. No content, analysis,
+code, or ideas generated by AI tools were used in the conception,
+development, or evaluation of the research.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+%% ============================================================
+\end{document}

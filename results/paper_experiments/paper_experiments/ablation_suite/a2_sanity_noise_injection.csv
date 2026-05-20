@@ -1,0 +1,11 @@
+Dataset,Eval set,Core witness AUC,Random-noise score AUC,Injected-shortcut score AUC,Core plus injected-shortcut AUC
+tgbl-wiki-v2,official,0.9614688336403693,0.5022022042946191,1.0,1.0
+tgbl-wiki-v2,witness_balanced,0.8944781443881442,0.49940413922001525,1.0,1.0
+ogbl-collab,official,0.9271383252792909,0.499432611824182,1.0,1.0
+ogbl-collab,witness_balanced,0.7488605330681164,0.49898903954556023,1.0,1.0
+tkgl-smallpedia,official,0.5911522182119462,0.5014035644101525,1.0,1.0
+tkgl-smallpedia,witness_balanced,0.6097631220778595,0.5012874878577215,1.0,1.0
+tkgl-polecat,official,0.8733400990341683,0.4989949116078127,1.0,1.0
+tkgl-polecat,witness_balanced,0.7743125274644364,0.5009739414113142,1.0,1.0
+tgbl-review-v2,official,0.9905297026517683,0.4997842841920547,1.0,1.0
+tgbl-review-v2,witness_balanced,0.525511276320102,0.4995986499733701,1.0,1.0

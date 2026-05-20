@@ -1,0 +1,42 @@
+{
+  "base": "/home/ubuntu/splitwitness_runs",
+  "bootstrap_reps": 500,
+  "collect_only": false,
+  "complex_dim": 200,
+  "complex_epochs": 20,
+  "data_root": "/home/ubuntu/splitwitness_runs/data_revised",
+  "device": "cuda",
+  "dot_dim": 128,
+  "dot_epochs": 8,
+  "eval_sets": [
+    "official",
+    "random",
+    "degree_balanced",
+    "witness_balanced"
+  ],
+  "graphmixer_dim": 128,
+  "graphmixer_epochs": 25,
+  "graphmixer_hidden": 256,
+  "graphsage_dim": 128,
+  "graphsage_epochs": 80,
+  "graphsage_hidden": 256,
+  "graphsage_max_edges": 600000,
+  "hist_k": 20,
+  "matched_dir": "/home/ubuntu/splitwitness_runs/paper_experiments/witness_balanced_full_corrected",
+  "max_train": 10000000,
+  "out": "/home/ubuntu/splitwitness_runs/paper_experiments/learned_witness_balanced_final",
+  "seeds": [
+    20260518,
+    20260519,
+    20260520
+  ],
+  "structural_dim": 64,
+  "structural_epochs": 15,
+  "structural_hidden": 256,
+  "task": "tkg-smallpedia",
+  "tgn_dim": 96,
+  "tgn_epochs": 10,
+  "tgn_hidden": 256,
+  "tnt_dim": 200,
+  "tnt_epochs": 12
+}

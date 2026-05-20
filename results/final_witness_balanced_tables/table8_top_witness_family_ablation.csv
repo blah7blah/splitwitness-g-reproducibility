@@ -1,0 +1,6 @@
+Dataset,Ablation,Edges with family present,Edges with family strongest,Mean leak drop
+ogbl-collab,remove_duplicate_as_strongest,16965,16965,0.3661853266852296
+tgbl-review-v2,remove_popularity_as_strongest,272709,272271,0.1494108398875595
+tgbl-wiki-v2,remove_duplicate_as_strongest,14320,14320,0.6062402099826425
+tkgl-polecat,remove_duplicate_as_strongest,141034,141034,0.2647849563304019
+tkgl-smallpedia,remove_duplicate_as_strongest,20664,20664,0.126639374402471

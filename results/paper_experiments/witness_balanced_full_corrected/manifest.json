@@ -1,0 +1,13 @@
+{
+  "candidate_width": 128,
+  "datasets": [
+    "ogbl-collab",
+    "tgbl-wiki-v2",
+    "tgbl-review-v2",
+    "tkgl-smallpedia",
+    "tkgl-polecat"
+  ],
+  "full_test_positives": true,
+  "note": "One-to-one witness-balanced matching uses every canonical test positive edge.",
+  "seed": 20260518
+}
